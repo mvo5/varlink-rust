@@ -380,6 +380,45 @@ impl AsyncConnection {
     pub fn address(&self) -> String {
         self.address.clone()
     }
+
+    /// Take ownership of the underlying stream.
+    ///
+    /// This is intended for use after calling `upgrade()` on an
+    /// `AsyncMethodCall`, when the connection has exited the varlink
+    /// protocol and the caller needs raw stream access for a custom
+    /// protocol.
+    ///
+    /// The returned [`AsyncStream`] enum has public variants — match on
+    /// them to get the inner `TcpStream` or `UnixStream`, which implement
+    /// `tokio::io::AsyncRead` and `tokio::io::AsyncWrite`:
+    ///
+    /// ```no_run
+    /// # async fn example(
+    /// #     connection: std::sync::Arc<varlink::AsyncConnection>,
+    /// #     mut other: tokio::net::TcpStream,
+    /// # ) -> std::io::Result<()> {
+    /// use varlink::AsyncStream;
+    ///
+    /// if let Some(stream) = connection.take_stream().await {
+    ///     match stream {
+    ///         AsyncStream::TCP(mut s) => {
+    ///             tokio::io::copy_bidirectional(&mut s, &mut other).await?;
+    ///         }
+    ///         #[cfg(unix)]
+    ///         AsyncStream::UNIX(mut s) => {
+    ///             tokio::io::copy_bidirectional(&mut s, &mut other).await?;
+    ///         }
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Returns `None` if the stream was already taken or the connection
+    /// is closed.
+    pub async fn take_stream(self: &Arc<Self>) -> Option<AsyncStream> {
+        self.stream.write().await.take()
+    }
 }
 
 impl Drop for AsyncConnection {
@@ -621,9 +660,15 @@ where
     }
 
     /// Call the method with upgrade flag
-    pub async fn upgrade(&mut self) -> std::result::Result<MReply, MError> {
+    ///
+    /// Returns the reply together with any bytes that were read from the
+    /// stream but not consumed by the varlink protocol parser.  After an
+    /// upgrade the connection exits the varlink protocol, so these trailing
+    /// bytes belong to the post-upgrade protocol and must not be lost.
+    pub async fn upgrade(&mut self) -> std::result::Result<(MReply, Vec<u8>), MError> {
         self.send(false, false, true).await?;
-        self.recv().await
+        let reply = self.recv().await?;
+        Ok((reply, std::mem::take(&mut self.recv_buf)))
     }
 
     /// Returns true if the server indicated more replies are coming

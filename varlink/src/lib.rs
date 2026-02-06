@@ -283,7 +283,7 @@ pub use server_async::{
 #[cfg(feature = "tokio")]
 pub mod client_async;
 #[cfg(feature = "tokio")]
-pub use client_async::{AsyncConnection, AsyncMethodCall};
+pub use client_async::{AsyncConnection, AsyncMethodCall, AsyncStream};
 
 #[cfg(test)]
 mod test;
