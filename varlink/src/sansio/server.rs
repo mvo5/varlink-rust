@@ -105,6 +105,11 @@ impl Server {
         // Append to receive buffer
         self.recv_buf.extend_from_slice(data);
 
+        // After upgrade, just buffer raw bytes — don't try to parse as JSON
+        if self.is_upgraded() {
+            return Ok(());
+        }
+
         // Try to parse messages
         loop {
             match parse_message(&self.recv_buf) {
@@ -130,6 +135,8 @@ impl Server {
                         });
 
                         self.state = ServerState::Upgraded { interface };
+                        // Stop parsing — remaining bytes are raw protocol data
+                        break;
                     } else {
                         // Normal request
                         self.pending_events
@@ -219,6 +226,18 @@ impl Server {
         matches!(self.state, ServerState::Upgraded { .. })
     }
 
+    /// Take any unprocessed bytes from the receive buffer.
+    ///
+    /// After a protocol upgrade, the receive buffer may contain bytes that
+    /// arrived after the upgrade request but before the caller had a chance
+    /// to switch to raw protocol handling. This method drains and returns
+    /// those bytes so they can be fed into the upgraded protocol handler.
+    ///
+    /// Returns an empty `Vec` if there are no buffered bytes.
+    pub fn take_unprocessed(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.recv_buf)
+    }
+
     /// Push a request back to the front of the event queue.
     ///
     /// This is useful when routing requests between handlers - a dispatcher
@@ -283,6 +302,32 @@ mod tests {
 
         // Should have something to transmit
         assert!(server.poll_transmit().is_some());
+    }
+
+    #[test]
+    fn test_upgrade_stops_parsing() {
+        let mut server = Server::new();
+
+        // Send an upgrade request followed by raw binary data in the same chunk
+        let mut data = b"{\"method\":\"org.example.Ping\",\"upgrade\":true}\0".to_vec();
+        data.extend_from_slice(b"\x00\x00\x00\x05\x01"); // raw binary after upgrade
+        server.handle_input(&data).unwrap();
+
+        // Should get an Upgrade event
+        let event = server.poll_event();
+        assert!(matches!(event, Some(ServerEvent::Upgrade { .. })));
+
+        // Server should be in Upgraded state
+        assert!(server.is_upgraded());
+
+        // The raw binary bytes should be available via take_unprocessed
+        let leftover = server.take_unprocessed();
+        assert_eq!(leftover, b"\x00\x00\x00\x05\x01");
+
+        // Further input should just be buffered, not parsed
+        server.handle_input(b"\xff\xfe").unwrap();
+        let more = server.take_unprocessed();
+        assert_eq!(more, b"\xff\xfe");
     }
 
     #[test]

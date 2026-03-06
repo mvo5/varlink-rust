@@ -215,7 +215,7 @@ pub enum AsyncStream {
 
 impl AsyncStream {
     /// Read data from the stream
-    async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    pub async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
             AsyncStream::TCP(stream) => stream.read(buf).await,
             #[cfg(unix)]
@@ -224,7 +224,7 @@ impl AsyncStream {
     }
 
     /// Write data to the stream
-    async fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+    pub async fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
         match self {
             AsyncStream::TCP(stream) => stream.write_all(buf).await,
             #[cfg(unix)]
@@ -233,7 +233,7 @@ impl AsyncStream {
     }
 
     /// Flush the stream
-    async fn flush(&mut self) -> std::io::Result<()> {
+    pub async fn flush(&mut self) -> std::io::Result<()> {
         match self {
             AsyncStream::TCP(stream) => stream.flush().await,
             #[cfg(unix)]
@@ -268,6 +268,32 @@ pub trait AsyncConnectionHandler: Send + Sync {
         server: &mut Server,
         upgraded_iface: Option<String>,
     ) -> Result<Option<String>>;
+
+    /// Handle an upgraded connection.
+    ///
+    /// Called after a protocol upgrade has been negotiated and the varlink
+    /// reply has been flushed. The stream is handed off for raw protocol
+    /// handling (e.g., SFTP, custom binary protocols).
+    ///
+    /// `buffered` contains any bytes that were already read from the stream
+    /// but not yet consumed by the varlink parser (they arrived after the
+    /// upgrade request's null terminator in the same read).
+    ///
+    /// The default implementation returns `Ok(())` (no-op).
+    ///
+    /// # Arguments
+    ///
+    /// * `stream` - The raw async stream for bidirectional I/O
+    /// * `interface` - The interface name that was upgraded to
+    /// * `buffered` - Any bytes already buffered after the upgrade request
+    async fn handle_upgraded(
+        &self,
+        _stream: &mut AsyncStream,
+        _interface: &str,
+        _buffered: &[u8],
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Trait for async varlink interfaces that provide introspection metadata.
@@ -457,6 +483,15 @@ async fn handle_connection<H: AsyncConnectionHandler>(
                 .flush()
                 .await
                 .map_err(|_| context!(ErrorKind::ConnectionClosed))?;
+        }
+
+        // If upgraded, hand off the stream to the handler
+        if let Some(ref iface) = upgraded_iface {
+            let buffered = server.take_unprocessed();
+            handler
+                .handle_upgraded(&mut stream, iface, &buffered)
+                .await?;
+            return Ok(());
         }
     }
 }
